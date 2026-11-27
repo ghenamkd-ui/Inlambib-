@@ -33,6 +33,8 @@ export interface Post {
   mediaUrl: string | null;
   textTheme: string | null;
   location: string | null;
+  sectionId: string | null;
+  sectionName: string | null;
   createdAt: number;
   updatedAt: number | null;
   likesCount: number;
@@ -113,5 +115,48 @@ export interface ChatConversation {
   peer: ChatPeer;
   lastMessage: DirectMessage | null;
   unreadCount: number;
+}
+
+export interface CustomSection {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: number;
+  postCount: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string | null;
+  senderRole: UserRole;
+  body: string;
+  mediaUrl: string | null;
+  createdAt: number;
+}
+
+export interface ChatGroupMember {
+  id: string;
+  username: string;
+  userRole: UserRole;
+  groupRole: 'owner' | 'member';
+  avatarUrl: string | null;
+  bio: string;
+  joinedAt: number;
+  isOnline: boolean;
+}
+
+export interface ChatGroup {
+  id: string;
+  name: string;
+  description: string;
+  creatorId: string;
+  myRole: 'owner' | 'member';
+  createdAt: number;
+  memberCount: number;
+  unreadCount: number;
+  lastMessage: GroupMessage | null;
 }
 

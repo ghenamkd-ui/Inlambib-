@@ -1,16 +1,29 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, Search, Trash2, UserPlus, Users } from 'lucide-react';
+import {
+  Check,
+  FolderPlus,
+  KeyRound,
+  Layers,
+  Pencil,
+  Search,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
-import type { AdminStats, AdminUserSummary } from '../types';
+import type { AdminStats, AdminUserSummary, CustomSection } from '../types';
 import { formatRelativeArabicTime } from '../utils';
 import { Avatar } from './Avatar';
 
 interface AdminDashboardProps {
   onMembersChanged: () => void;
+  onSectionsChanged: () => void;
 }
 
-export function AdminDashboard({ onMembersChanged }: AdminDashboardProps) {
+export function AdminDashboard({ onMembersChanged, onSectionsChanged }: AdminDashboardProps) {
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [sections, setSections] = useState<CustomSection[]>([]);
   const [stats, setStats] = useState<AdminStats>({
     totalUsers: 0,
     totalPosts: 0,
@@ -26,24 +39,38 @@ export function AdminDashboard({ onMembersChanged }: AdminDashboardProps) {
   const [adding, setAdding] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Custom Sections Management state
+  const [sectionName, setSectionName] = useState('');
+  const [sectionDesc, setSectionDesc] = useState('');
+  const [addingSection, setAddingSection] = useState(false);
+  const [sectionFeedback, setSectionFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editSectionName, setEditSectionName] = useState('');
+  const [editSectionDesc, setEditSectionDesc] = useState('');
+  const [deleteSectionId, setDeleteSectionId] = useState<string | null>(null);
+
   // Inline password reset or delete confirmation per user
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetPassValue, setResetPassValue] = useState('');
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
-  const loadUsers = async () => {
+  const loadData = async () => {
     setLoading(true);
     try {
-      const data = await api.getAdminUsers();
-      setUsers(data.users);
-      setStats(data.stats);
+      const [userData, sectionList] = await Promise.all([
+        api.getAdminUsers(),
+        api.getSections(),
+      ]);
+      setUsers(userData.users);
+      setStats(userData.stats);
+      setSections(sectionList);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadUsers();
+    void loadData();
   }, []);
 
   const handleAddUser = async (e: React.FormEvent) => {
@@ -115,6 +142,81 @@ export function AdminDashboard({ onMembersChanged }: AdminDashboardProps) {
       setFeedback({
         type: 'err',
         text: err instanceof Error ? err.message : 'تعذر حذف المستخدم.',
+      });
+    }
+  };
+
+  const handleAddSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSectionFeedback(null);
+    const trimmed = sectionName.trim();
+    if (trimmed.length < 2) {
+      setSectionFeedback({ type: 'err', text: 'يرجى كتابة اسم الخانة (حرفين على الأقل).' });
+      return;
+    }
+
+    setAddingSection(true);
+    try {
+      const created = await api.createSection({
+        name: trimmed,
+        description: sectionDesc.trim(),
+      });
+      setSections((prev) => [...prev, created]);
+      setSectionName('');
+      setSectionDesc('');
+      setSectionFeedback({
+        type: 'ok',
+        text: `تمت إضافة خانة «${created.name}» بنجاح وستظهر لجميع الأعضاء.`,
+      });
+      onSectionsChanged();
+    } catch (err) {
+      setSectionFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إضافة الخانة.',
+      });
+    } finally {
+      setAddingSection(false);
+    }
+  };
+
+  const handleSaveSectionEdit = async (sectionId: string) => {
+    const trimmed = editSectionName.trim();
+    if (trimmed.length < 2) {
+      setSectionFeedback({ type: 'err', text: 'اسم الخانة يجب أن يكون حرفين على الأقل.' });
+      return;
+    }
+    try {
+      const res = await api.updateSection(sectionId, {
+        name: trimmed,
+        description: editSectionDesc.trim(),
+      });
+      setSections((prev) =>
+        prev.map((s) =>
+          s.id === sectionId ? { ...s, name: res.name, description: res.description } : s
+        )
+      );
+      setEditingSectionId(null);
+      setSectionFeedback({ type: 'ok', text: `تم تحديث اسم الخانة إلى «${res.name}».` });
+      onSectionsChanged();
+    } catch (err) {
+      setSectionFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر تعديل الخانة.',
+      });
+    }
+  };
+
+  const handleDeleteSection = async (sectionId: string) => {
+    try {
+      await api.deleteSection(sectionId);
+      setSections((prev) => prev.filter((s) => s.id !== sectionId));
+      setDeleteSectionId(null);
+      setSectionFeedback({ type: 'ok', text: 'تم حذف الخانة.' });
+      onSectionsChanged();
+    } catch (err) {
+      setSectionFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حذف الخانة.',
       });
     }
   };
@@ -221,6 +323,177 @@ export function AdminDashboard({ onMembersChanged }: AdminDashboardProps) {
             <span>{adding ? 'جاري الإضافة...' : 'إضافة العضو'}</span>
           </button>
         </form>
+      </section>
+
+      {/* Custom Sections (خانات) Manager */}
+      <section className="bg-white dark:bg-[#141417] border border-zinc-200/80 dark:border-zinc-800 rounded-3xl p-6 sm:p-8 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-white flex items-center gap-2">
+              <Layers className="w-5 h-5 text-rose-600" />
+              <span>إضافة وتسمية الخانات</span>
+            </h2>
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+              أضف خانات جديدة وسمّها حسب رغبتك (مثل: يوميات، تصوير، أخبار، نقاشات) لتظهر في الواجهة الرئيسية لجميع الأعضاء.
+            </p>
+          </div>
+          <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
+            {sections.length} خانات مفعّلة
+          </span>
+        </div>
+
+        {sectionFeedback && (
+          <div
+            className={`px-4 py-3 rounded-xl text-sm ${
+              sectionFeedback.type === 'ok'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            {sectionFeedback.text}
+          </div>
+        )}
+
+        <form onSubmit={handleAddSection} className="grid grid-cols-1 sm:grid-cols-[1fr_1.2fr_auto] gap-3">
+          <input
+            type="text"
+            required
+            value={sectionName}
+            onChange={(e) => setSectionName(e.target.value)}
+            maxLength={40}
+            placeholder="اسم الخانة (مثال: يوميات)"
+            className="h-12 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+          />
+          <input
+            type="text"
+            value={sectionDesc}
+            onChange={(e) => setSectionDesc(e.target.value)}
+            maxLength={160}
+            placeholder="وصف مختصر للخانة (اختياري)"
+            className="h-12 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+          />
+          <button
+            type="submit"
+            disabled={addingSection}
+            className="h-12 px-6 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-60 text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>{addingSection ? 'جاري الإضافة...' : 'إضافة خانة'}</span>
+          </button>
+        </form>
+
+        {sections.length > 0 && (
+          <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80 border border-zinc-200/70 dark:border-zinc-800 rounded-2xl overflow-hidden">
+            {sections.map((sec) => (
+              <div key={sec.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                {editingSectionId === sec.id ? (
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-[1fr_1.2fr_auto] gap-2">
+                    <input
+                      type="text"
+                      value={editSectionName}
+                      onChange={(e) => setEditSectionName(e.target.value)}
+                      maxLength={40}
+                      className="h-10 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={editSectionDesc}
+                      onChange={(e) => setEditSectionDesc(e.target.value)}
+                      maxLength={160}
+                      placeholder="وصف الخانة"
+                      className="h-10 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSectionEdit(sec.id)}
+                        aria-label="حفظ اسم الخانة"
+                        className="h-10 px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>حفظ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSectionId(null)}
+                        aria-label="إلغاء"
+                        className="h-10 w-10 rounded-xl border border-zinc-200 dark:border-zinc-800 flex items-center justify-center"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-sm">
+                        <span className="font-semibold text-zinc-900 dark:text-white truncate">
+                          {sec.name}
+                        </span>
+                        <span aria-hidden="true" className="text-zinc-400">·</span>
+                        <span className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+                          {sec.postCount} منشور
+                        </span>
+                      </div>
+                      {sec.description && (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                          {sec.description}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSectionId(sec.id);
+                          setEditSectionName(sec.name);
+                          setEditSectionDesc(sec.description);
+                          setDeleteSectionId(null);
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>تعديل الاسم</span>
+                      </button>
+
+                      {deleteSectionId === sec.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSection(sec.id)}
+                            className="min-h-[38px] px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                          >
+                            تأكيد الحذف
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteSectionId(null)}
+                            className="min-h-[38px] px-2.5 rounded-xl text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteSectionId(sec.id);
+                            setEditingSectionId(null);
+                          }}
+                          aria-label={`حذف خانة ${sec.name}`}
+                          className="min-h-[38px] min-w-[38px] rounded-xl text-zinc-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Users Directory */}

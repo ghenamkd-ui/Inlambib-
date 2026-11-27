@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api, getAuthToken } from './api';
 import { AdminDashboard } from './components/AdminDashboard';
-import { AuthGate } from './components/AuthGate';
+import { APP_ICON_URL, AuthGate } from './components/AuthGate';
 import { Avatar } from './components/Avatar';
 import { ChatView } from './components/ChatView';
 import type { ChatWsEvent } from './components/ChatView';
@@ -24,7 +24,7 @@ import { PostGrid } from './components/PostGrid';
 import { ProfileView } from './components/ProfileView';
 import { StoriesBar } from './components/StoriesBar';
 import { CreateStoryModal, StoryViewerModal } from './components/StoryViewerModal';
-import type { Post, StoryGroup, User } from './types';
+import type { CustomSection, Post, StoryGroup, User } from './types';
 
 type ActiveTab = 'home' | 'explore' | 'chat' | 'profile' | 'admin';
 type MediaFilter = 'all' | 'image' | 'video' | 'text';
@@ -37,6 +37,8 @@ export default function App() {
 
   const [posts, setPosts] = useState<Post[]>([]);
   const [stories, setStories] = useState<StoryGroup[]>([]);
+  const [sections, setSections] = useState<CustomSection[]>([]);
+  const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
   const [loadingFeed, setLoadingFeed] = useState(false);
 
   const [filter, setFilter] = useState<MediaFilter>('all');
@@ -81,12 +83,13 @@ export default function App() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
-    // Fetch initial unread total
-    api
-      .getConversations()
-      .then((convs) => {
+    // Fetch initial unread total (direct + groups)
+    Promise.all([api.getConversations(), api.getGroups()])
+      .then(([convs, grps]) => {
         if (!cancelled) {
-          setUnreadMessagesCount(convs.reduce((sum, c) => sum + c.unreadCount, 0));
+          const directUnread = convs.reduce((sum, c) => sum + c.unreadCount, 0);
+          const groupUnread = grps.reduce((sum, g) => sum + g.unreadCount, 0);
+          setUnreadMessagesCount(directUnread + groupUnread);
         }
       })
       .catch(() => {});
@@ -107,9 +110,15 @@ export default function App() {
 
       socket.onmessage = (e) => {
         try {
-          const event = JSON.parse(e.data) as ChatWsEvent;
+          const raw = JSON.parse(e.data) as ChatWsEvent | { type: 'sections:updated' };
+          if (raw.type === 'sections:updated') {
+            void loadSections();
+            setRefreshSignal((s) => s + 1);
+            return;
+          }
+          const event = raw as ChatWsEvent;
           if (
-            event.type === 'chat:message' &&
+            (event.type === 'chat:message' || event.type === 'group:message') &&
             event.message.senderId !== currentUser.id &&
             activeTabRef.current !== 'chat'
           ) {
@@ -157,12 +166,30 @@ export default function App() {
     }
   }, []);
 
+  const sendGroupTypingEvent = useCallback((groupId: string, isTyping: boolean) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'group:typing', groupId, isTyping }));
+    }
+  }, []);
+
+  const loadSections = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const list = await api.getSections();
+      setSections(list);
+      setSelectedSectionId((cur) => (cur && !list.some((s) => s.id === cur) ? null : cur));
+    } catch {
+      // Ignore transient section fetch error
+    }
+  }, [currentUser]);
+
   const loadFeedData = useCallback(async () => {
     if (!currentUser) return;
     setLoadingFeed(true);
     try {
       const [fetchedPosts, fetchedStories] = await Promise.all([
-        api.getPosts({ filter, q: searchQuery }),
+        api.getPosts({ filter, q: searchQuery, sectionId: selectedSectionId || undefined }),
         api.getStories(),
       ]);
       setPosts(fetchedPosts);
@@ -170,7 +197,11 @@ export default function App() {
     } finally {
       setLoadingFeed(false);
     }
-  }, [currentUser, filter, searchQuery]);
+  }, [currentUser, filter, searchQuery, selectedSectionId]);
+
+  useEffect(() => {
+    void loadSections();
+  }, [loadSections]);
 
   useEffect(() => {
     void loadFeedData();
@@ -178,6 +209,7 @@ export default function App() {
 
   const handleAuthenticated = (user: User) => {
     setCurrentUser(user);
+    setSelectedSectionId(null);
     setActiveTab('home');
     setViewedProfileId(null);
   };
@@ -187,6 +219,8 @@ export default function App() {
     setCurrentUser(null);
     setPosts([]);
     setStories([]);
+    setSections([]);
+    setSelectedSectionId(null);
     setDetailPost(null);
     setUnreadMessagesCount(0);
     setChatInitialPeerId(null);
@@ -213,12 +247,18 @@ export default function App() {
   const handlePostDeleted = (postId: string) => {
     setPosts((prev) => prev.filter((p) => p.id !== postId));
     setDetailPost((cur) => (cur && cur.id === postId ? null : cur));
+    void loadSections();
     setRefreshSignal((s) => s + 1);
   };
 
   const handlePostCreated = (created: Post) => {
-    setPosts((prev) => [created, ...prev]);
+    if (!selectedSectionId || created.sectionId === selectedSectionId) {
+      setPosts((prev) => [created, ...prev]);
+    } else {
+      setSelectedSectionId(created.sectionId ?? null);
+    }
     setActiveTab('home');
+    void loadSections();
     setRefreshSignal((s) => s + 1);
   };
 
@@ -240,16 +280,21 @@ export default function App() {
       {/* Desktop Top Bar (3-zone contract) */}
       <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#141417]/90 backdrop-blur-md border-b border-zinc-200/80 dark:border-zinc-800">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
+          {/* Zone 1: Brand Wordmark + App Icon */}
           <button
             type="button"
             onClick={() => {
               setActiveTab('home');
               setViewedProfileId(null);
             }}
-            className="font-display text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 font-display text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            inlambib
+            <img
+              src={APP_ICON_URL}
+              alt="شعار inlambib"
+              className="w-8 h-8 rounded-lg object-cover border border-zinc-200/80 dark:border-zinc-800 shrink-0"
+            />
+            <span>inlambib</span>
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links (Desktop) */}
@@ -377,6 +422,61 @@ export default function App() {
                   onAddStory={() => setShowCreateStory(true)}
                   onOpenGroup={(idx) => setActiveStoryGroupIdx(idx)}
                 />
+              )}
+
+              {sections.length > 0 && (
+                <div className="space-y-2">
+                  <div
+                    role="tablist"
+                    aria-label="خانات المنصة"
+                    className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSectionId(null)}
+                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                        selectedSectionId === null
+                          ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 border-zinc-900 dark:border-white'
+                          : 'bg-white dark:bg-[#141417] text-zinc-700 dark:text-zinc-300 border-zinc-200/80 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      كل الخانات
+                    </button>
+                    {sections.map((section) => {
+                      const active = selectedSectionId === section.id;
+                      return (
+                        <button
+                          key={section.id}
+                          type="button"
+                          onClick={() => setSelectedSectionId(section.id)}
+                          className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                            active
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-white dark:bg-[#141417] text-zinc-700 dark:text-zinc-300 border-zinc-200/80 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          }`}
+                        >
+                          <span>{section.name}</span>
+                          <span
+                            className={`text-[11px] tabular-nums ${
+                              active ? 'text-rose-100' : 'text-zinc-400'
+                            }`}
+                          >
+                            {section.postCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {selectedSectionId &&
+                    (() => {
+                      const currentSection = sections.find((s) => s.id === selectedSectionId);
+                      return currentSection?.description ? (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 px-1">
+                          {currentSection.name} · {currentSection.description}
+                        </p>
+                      ) : null;
+                    })()}
+                </div>
               )}
 
               {/* Search & Segmented Filter Tabs */}
@@ -572,6 +672,7 @@ export default function App() {
             onOpenProfile={handleOpenAuthor}
             onUnreadTotalChange={setUnreadMessagesCount}
             onSendTyping={sendTypingEvent}
+            onSendGroupTyping={sendGroupTypingEvent}
             subscribeWs={subscribeWs}
           />
         )}
@@ -616,7 +717,13 @@ export default function App() {
 
         {activeTab === 'admin' && isAdmin && (
           <div className="max-w-4xl mx-auto">
-            <AdminDashboard onMembersChanged={() => setRefreshSignal((s) => s + 1)} />
+            <AdminDashboard
+              onMembersChanged={() => setRefreshSignal((s) => s + 1)}
+              onSectionsChanged={() => {
+                void loadSections();
+                setRefreshSignal((s) => s + 1);
+              }}
+            />
           </div>
         )}
       </main>
@@ -704,6 +811,8 @@ export default function App() {
       {/* Modals */}
       {showCreatePost && (
         <CreatePostModal
+          sections={sections}
+          defaultSectionId={selectedSectionId}
           onClose={() => setShowCreatePost(false)}
           onCreated={handlePostCreated}
         />

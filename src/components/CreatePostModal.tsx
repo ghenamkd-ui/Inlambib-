@@ -1,20 +1,28 @@
 import { useState } from 'react';
-import { Film, ImagePlus, MapPin, Type, X } from 'lucide-react';
+import { Film, FolderOpen, ImagePlus, MapPin, Type, X } from 'lucide-react';
 import { api } from '../api';
-import type { Post } from '../types';
+import type { CustomSection, Post } from '../types';
 import { fileToDataUrl, getTextTheme, TEXT_THEMES } from '../utils';
 
 interface CreatePostModalProps {
+  sections: CustomSection[];
+  defaultSectionId?: string | null;
   onClose: () => void;
   onCreated: (post: Post) => void;
 }
 
 type ComposerMode = 'media' | 'text';
 
-export function CreatePostModal({ onClose, onCreated }: CreatePostModalProps) {
+export function CreatePostModal({
+  sections,
+  defaultSectionId = null,
+  onClose,
+  onCreated,
+}: CreatePostModalProps) {
   const [mode, setMode] = useState<ComposerMode>('media');
   const [caption, setCaption] = useState('');
   const [location, setLocation] = useState('');
+  const [sectionId, setSectionId] = useState(defaultSectionId ?? '');
   const [mediaDataUrl, setMediaDataUrl] = useState<string | null>(null);
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
   const [textTheme, setTextTheme] = useState('obsidian');
@@ -55,6 +63,7 @@ export function CreatePostModal({ onClose, onCreated }: CreatePostModalProps) {
         mediaDataUrl: mode === 'media' && mediaDataUrl ? mediaDataUrl : undefined,
         textTheme: mode === 'text' || !mediaDataUrl ? textTheme : undefined,
         location: location.trim() || undefined,
+        sectionId: sectionId || undefined,
       });
       onCreated(created);
       onClose();
@@ -225,6 +234,26 @@ export function CreatePostModal({ onClose, onCreated }: CreatePostModalProps) {
                   ))}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Section Selector (if Admin created custom sections) */}
+          {sections.length > 0 && (
+            <div className="relative">
+              <FolderOpen className="w-4 h-4 text-zinc-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={sectionId}
+                onChange={(e) => setSectionId(e.target.value)}
+                aria-label="اختر الخانة"
+                className="w-full h-11 pr-10 pl-4 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+              >
+                <option value="">الخلاصة العامة (بدون خانة محددة)</option>
+                {sections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    خانة: {s.name}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

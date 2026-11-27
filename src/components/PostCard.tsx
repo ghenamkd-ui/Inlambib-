@@ -162,8 +162,16 @@ export function PostCard({
                 </>
               )}
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
               <span>{formatRelativeArabicTime(post.createdAt)}</span>
+              {post.sectionName && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300 truncate max-w-[140px]">
+                    {post.sectionName}
+                  </span>
+                </>
+              )}
               {post.location && (
                 <>
                   <span aria-hidden="true">·</span>

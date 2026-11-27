@@ -133,6 +133,7 @@ export function PostDetailModal({
                 </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   {formatRelativeArabicTime(post.createdAt)}
+                  {post.sectionName ? ` · ${post.sectionName}` : ''}
                   {post.location ? ` · ${post.location}` : ''}
                 </p>
               </div>

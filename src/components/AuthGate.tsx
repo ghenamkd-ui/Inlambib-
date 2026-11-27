@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, User as UserIcon, ArrowRight } from 'lucide-react';
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  User as UserIcon,
+  UserPlus,
+} from 'lucide-react';
 import { api } from '../api';
 import type { User } from '../types';
+
+export const APP_ICON_URL = '/assets/aistudio/Image_November_27__2026_-_8_48PM_5c42b9ee';
 
 interface AuthGateProps {
   onAuthenticated: (user: User) => void;
@@ -10,16 +21,25 @@ interface AuthGateProps {
 }
 
 type SelectedRole = 'user' | 'admin';
+type UserAuthMode = 'login' | 'register';
 
 export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGateProps) {
   const [role, setRole] = useState<SelectedRole>('user');
+  const [userAuthMode, setUserAuthMode] = useState<UserAuthMode>('login');
 
   // User login states
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showUserPass, setShowUserPass] = useState(false);
 
-  // First-time user private password setup
+  // User self-registration states
+  const [regUsername, setRegUsername] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regBio, setRegBio] = useState('');
+  const [showRegPass, setShowRegPass] = useState(false);
+
+  // First-time user private password setup (when added by Admin without password)
   const [pendingSetupUsername, setPendingSetupUsername] = useState<string | null>(null);
   const [newUserPassword, setNewUserPassword] = useState('');
   const [confirmUserPassword, setConfirmUserPassword] = useState('');
@@ -99,6 +119,38 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
     }
   };
 
+  const handleUserRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const trimmed = regUsername.trim();
+    if (trimmed.length < 2) {
+      setError('يجب أن يكون اسم الحساب حرفين على الأقل.');
+      return;
+    }
+    if (regPassword.length < 4) {
+      setError('يجب أن تتكون كلمة المرور الخاصة من 4 أحرف على الأقل.');
+      return;
+    }
+    if (regPassword !== regConfirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const user = await api.registerUser({
+        username: trimmed,
+        password: regPassword,
+        bio: regBio.trim(),
+      });
+      onAuthenticated(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -138,9 +190,16 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0A0A0B] text-zinc-900 dark:text-zinc-100">
       <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
-        <span className="font-display text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0">
-          inlambib
-        </span>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <img
+            src={APP_ICON_URL}
+            alt="شعار منصة inlambib"
+            className="w-9 h-9 rounded-xl object-cover border border-zinc-200/80 dark:border-zinc-800"
+          />
+          <span className="font-display text-2xl font-extrabold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0">
+            inlambib
+          </span>
+        </div>
         <button
           type="button"
           onClick={onToggleTheme}
@@ -152,20 +211,19 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
 
       <main className="flex-1 flex items-center justify-center px-4 sm:px-6 pb-12 pt-4">
         <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 bg-white dark:bg-[#141417] border border-zinc-200/80 dark:border-zinc-800 rounded-3xl overflow-hidden shadow-sm items-stretch">
-          {/* Editorial Showcase Image Side */}
-          <div className="relative min-h-[240px] lg:min-h-[580px] bg-zinc-900 overflow-hidden order-1 lg:order-2">
+          {/* App Brand Image Showcase Side */}
+          <div className="relative min-h-[300px] lg:min-h-[600px] bg-[#0B0C14] overflow-hidden order-1 lg:order-2 flex items-center justify-center">
             <img
-              src="/src/assets/images/lamma_social_showcase_1795786551331.jpg"
-              alt="أصدقاء يشاركون اللحظات والصور في منصة inlambib"
-              referrerPolicy="no-referrer"
+              src={APP_ICON_URL}
+              alt="شعار منصة inlambib — إنلامبيب"
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent flex flex-col justify-end p-7 sm:p-9">
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-white leading-snug text-balance">
-                مساحتك الخاصة لمشاركة الصور واللحظات
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent flex flex-col justify-end p-7 sm:p-9">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white leading-snug text-balance">
+                مساحتك الخاصة لمشاركة الصور واللحظات والدردشة
               </h2>
-              <p className="mt-2.5 text-sm sm:text-base text-zinc-200 leading-relaxed max-w-md">
-                انشر صورك ومقاطع الفيديو وأفكارك بحرية مع أعضاء مجتمعك، مع خصوصية كاملة لكل حساب بكلمة مرور خاصة.
+              <p className="mt-2 text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-md">
+                أنشئ حسابك الخاص أو سجّل دخولك، وانشر في الخانات والقصص اليومية وتواصل مع أصدقائك مباشرة.
               </p>
             </div>
           </div>
@@ -229,65 +287,199 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
 
             {/* USER ROLE FLOW */}
             {role === 'user' && !pendingSetupUsername && (
-              <form onSubmit={handleUserSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="user-name-input"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+              <div className="space-y-5">
+                {/* Login vs Self-Register Switcher */}
+                <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-100 dark:bg-zinc-900 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserAuthMode('login');
+                      setError(null);
+                    }}
+                    className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                      userAuthMode === 'login'
+                        ? 'bg-white dark:bg-[#1E1E24] text-zinc-900 dark:text-white shadow-sm'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
                   >
-                    الاسم
-                  </label>
-                  <input
-                    id="user-name-input"
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="اكتب اسمك المسجل لدى المدير"
-                    className="w-full h-12 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
-                  />
+                    تسجيل الدخول
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserAuthMode('register');
+                      setError(null);
+                    }}
+                    className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                      userAuthMode === 'register'
+                        ? 'bg-white dark:bg-[#1E1E24] text-zinc-900 dark:text-white shadow-sm'
+                        : 'text-zinc-600 dark:text-zinc-400'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>إنشاء حساب جديد</span>
+                  </button>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="user-password-input"
-                    className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
-                  >
-                    كلمة المرور الخاصة بك
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="user-password-input"
-                      type={showUserPass ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="اتركه فارغاً إذا كانت هذه أول مرة تدخل فيها"
-                      className="w-full h-12 pl-12 pr-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
-                    />
+                {userAuthMode === 'login' ? (
+                  <form onSubmit={handleUserSubmit} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="user-name-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        الاسم
+                      </label>
+                      <input
+                        id="user-name-input"
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="اكتب اسم حسابك"
+                        className="w-full h-12 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="user-password-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        كلمة المرور الخاصة بك
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="user-password-input"
+                          type={showUserPass ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="اتركه فارغاً إذا أضافك المدير لأول مرة"
+                          className="w-full h-12 pl-12 pr-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowUserPass((v) => !v)}
+                          aria-label={showUserPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                          className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                        >
+                          {showUserPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                        تحمي كلمة المرور الخاصة حسابك بحيث لا يستطيع أي شخص آخر الدخول باسمك.
+                      </p>
+                    </div>
+
                     <button
-                      type="button"
-                      onClick={() => setShowUserPass((v) => !v)}
-                      aria-label={showUserPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                      className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                      type="submit"
+                      disabled={loading}
+                      className="w-full h-12 mt-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
                     >
-                      {showUserPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {loading ? 'جاري التحقق...' : 'دخول إلى الحساب'}
                     </button>
-                  </div>
-                  <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                    تحمي كلمة المرور الخاصة حسابك بحيث لا يستطيع أي شخص آخر الدخول باسمك.
-                  </p>
-                </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleUserRegister} className="space-y-3.5">
+                    <div>
+                      <label
+                        htmlFor="reg-username-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        اختر اسم حسابك
+                      </label>
+                      <input
+                        id="reg-username-input"
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={40}
+                        value={regUsername}
+                        onChange={(e) => setRegUsername(e.target.value)}
+                        placeholder="مثال: سارة محمد"
+                        className="w-full h-11 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                      />
+                    </div>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full h-12 mt-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-                >
-                  {loading ? 'جاري التحقق...' : 'دخول إلى الحساب'}
-                </button>
-              </form>
+                    <div>
+                      <label
+                        htmlFor="reg-password-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        كلمة المرور الخاصة
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="reg-password-input"
+                          type={showRegPass ? 'text' : 'password'}
+                          required
+                          minLength={4}
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="4 أحرف على الأقل"
+                          className="w-full h-11 pl-12 pr-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowRegPass((v) => !v)}
+                          aria-label={showRegPass ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                          className="absolute left-1.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center text-zinc-500"
+                        >
+                          {showRegPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="reg-confirm-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        تأكيد كلمة المرور
+                      </label>
+                      <input
+                        id="reg-confirm-input"
+                        type={showRegPass ? 'text' : 'password'}
+                        required
+                        minLength={4}
+                        value={regConfirmPassword}
+                        onChange={(e) => setRegConfirmPassword(e.target.value)}
+                        placeholder="أعد كتابة كلمة المرور"
+                        className="w-full h-11 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="reg-bio-input"
+                        className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        نبذة قصيرة (اختياري)
+                      </label>
+                      <input
+                        id="reg-bio-input"
+                        type="text"
+                        maxLength={220}
+                        value={regBio}
+                        onChange={(e) => setRegBio(e.target.value)}
+                        placeholder="عرّف أصدقاءك بنفسك..."
+                        className="w-full h-11 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-rose-500/40 focus:border-rose-500 transition-colors"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full h-12 mt-1 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>{loading ? 'جاري إنشاء الحساب...' : 'إنشاء الحساب والدخول'}</span>
+                    </button>
+                  </form>
+                )}
+              </div>
             )}
 
             {/* FIRST-TIME USER PRIVATE PASSWORD SETUP */}

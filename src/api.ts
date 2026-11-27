@@ -2,9 +2,13 @@ import type {
   AdminStats,
   AdminUserSummary,
   ChatConversation,
+  ChatGroup,
+  ChatGroupMember,
   ChatPeer,
   Comment,
+  CustomSection,
   DirectMessage,
+  GroupMessage,
   Post,
   PublicProfile,
   StoryGroup,
@@ -88,6 +92,18 @@ export const api = {
     return data.user;
   },
 
+  registerUser: async (payload: { username: string; password: string; bio?: string }) => {
+    const data = await apiRequest<{ authenticated: true; token: string; user: User }>(
+      '/api/auth/user-register',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    setAuthToken(data.token);
+    return data.user;
+  },
+
   logout: async () => {
     try {
       await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
@@ -141,12 +157,43 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // Sections (Custom tabs created by Admin)
+  getSections: async () => {
+    const data = await apiRequest<{ sections: CustomSection[] }>('/api/sections');
+    return data.sections;
+  },
+
+  createSection: async (payload: { name: string; description?: string }) => {
+    const data = await apiRequest<{ section: CustomSection }>('/api/admin/sections', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.section;
+  },
+
+  updateSection: (sectionId: string, payload: { name: string; description?: string }) =>
+    apiRequest<{ ok: boolean; name: string; description: string }>(
+      `/api/admin/sections/${encodeURIComponent(sectionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteSection: (sectionId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/sections/${encodeURIComponent(sectionId)}`, {
+      method: 'DELETE',
+    }),
+
   // Posts
-  getPosts: async (params: { filter?: string; q?: string; authorId?: string; saved?: boolean } = {}) => {
+  getPosts: async (
+    params: { filter?: string; q?: string; authorId?: string; sectionId?: string; saved?: boolean } = {}
+  ) => {
     const search = new URLSearchParams();
     if (params.filter && params.filter !== 'all') search.set('filter', params.filter);
     if (params.q) search.set('q', params.q);
     if (params.authorId) search.set('authorId', params.authorId);
+    if (params.sectionId) search.set('sectionId', params.sectionId);
     if (params.saved) search.set('saved', '1');
     const qs = search.toString();
     const data = await apiRequest<{ posts: Post[] }>(`/api/posts${qs ? `?${qs}` : ''}`);
@@ -158,6 +205,7 @@ export const api = {
     mediaDataUrl?: string;
     textTheme?: string;
     location?: string;
+    sectionId?: string;
   }) => {
     const data = await apiRequest<{ post: Post }>('/api/posts', {
       method: 'POST',
@@ -257,6 +305,74 @@ export const api = {
 
   deleteMessage: (messageId: string) =>
     apiRequest<{ ok: boolean }>(`/api/chats/messages/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Group Chats (سوالف جماعية)
+  listChatMembers: async (q = '') => {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    const data = await apiRequest<{ accounts: ChatPeer[] }>(`/api/chats/members${qs}`);
+    return data.accounts;
+  },
+
+  getGroups: async () => {
+    const data = await apiRequest<{ groups: ChatGroup[] }>('/api/groups');
+    return data.groups;
+  },
+
+  createGroup: async (payload: { name: string; description?: string; memberIds?: string[] }) => {
+    const data = await apiRequest<{ group: ChatGroup }>('/api/groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return data.group;
+  },
+
+  getGroupMessages: (groupId: string) =>
+    apiRequest<{ group: ChatGroup; members: ChatGroupMember[]; messages: GroupMessage[] }>(
+      `/api/groups/${encodeURIComponent(groupId)}/messages`
+    ),
+
+  markGroupRead: (groupId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/groups/${encodeURIComponent(groupId)}/read`, {
+      method: 'POST',
+    }),
+
+  sendGroupMessage: async (groupId: string, payload: { body?: string; mediaDataUrl?: string }) => {
+    const data = await apiRequest<{ message: GroupMessage }>(
+      `/api/groups/${encodeURIComponent(groupId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    return data.message;
+  },
+
+  addGroupMember: async (groupId: string, userId: string) => {
+    const data = await apiRequest<{ member: ChatGroupMember }>(
+      `/api/groups/${encodeURIComponent(groupId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      }
+    );
+    return data.member;
+  },
+
+  removeGroupMember: (groupId: string, userId: string) =>
+    apiRequest<{ ok: boolean; groupDeleted: boolean }>(
+      `/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    ),
+
+  deleteGroup: (groupId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/groups/${encodeURIComponent(groupId)}`, {
+      method: 'DELETE',
+    }),
+
+  deleteGroupMessage: (messageId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/groups/messages/${encodeURIComponent(messageId)}`, {
       method: 'DELETE',
     }),
 };

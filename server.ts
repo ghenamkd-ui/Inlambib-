@@ -49,6 +49,14 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS sections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_norm TEXT UNIQUE NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS posts (
     id TEXT PRIMARY KEY,
     author_id TEXT NOT NULL,
@@ -57,9 +65,11 @@ db.exec(`
     media_url TEXT,
     text_theme TEXT,
     location TEXT,
+    section_id TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER,
-    FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (section_id) REFERENCES sections(id) ON DELETE SET NULL
   );
 
   CREATE TABLE IF NOT EXISTS post_likes (
@@ -116,7 +126,47 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(sender_id, receiver_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_dm_receiver ON direct_messages(receiver_id, read_at);
+
+  CREATE TABLE IF NOT EXISTS chat_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    creator_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_group_members (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member',
+    joined_at INTEGER NOT NULL,
+    last_read_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, user_id),
+    FOREIGN KEY (group_id) REFERENCES chat_groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_group_messages (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    media_url TEXT,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (group_id) REFERENCES chat_groups(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_group_msg_group_time ON chat_group_messages(group_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_group_members_user ON chat_group_members(user_id);
 `);
+
+// Migrate existing posts table safely if section_id column does not exist yet
+const postColumns = db.prepare('PRAGMA table_info(posts)').all() as Array<{ name: string }>;
+if (!postColumns.some((c) => c.name === 'section_id')) {
+  db.exec('ALTER TABLE posts ADD COLUMN section_id TEXT REFERENCES sections(id) ON DELETE SET NULL;');
+}
 
 // Ensure Admin profile record exists so Admin can also participate in the feed
 db.prepare(
@@ -607,6 +657,61 @@ app.post('/api/auth/user-setup-password', (req: Request, res: Response) => {
   });
 });
 
+app.post('/api/auth/user-register', (req: Request, res: Response) => {
+  if (!checkAuthRateLimit(req, res)) return;
+  const rawName =
+    typeof req.body?.username === 'string'
+      ? req.body.username.trim().replace(/\s+/g, ' ')
+      : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const bio = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 220) : '';
+
+  if (rawName.length < 2 || rawName.length > 40) {
+    res.status(400).json({ error: 'يجب أن يكون اسم الحساب بين 2 و 40 حرفاً.' });
+    return;
+  }
+
+  const norm = normalizeUsername(rawName);
+  if (norm === 'المدير') {
+    res.status(400).json({ error: 'هذا الاسم محجوز للمدير.' });
+    return;
+  }
+
+  if (password.length < 4 || password.length > 100) {
+    res.status(400).json({ error: 'يجب أن تتكون كلمة المرور الخاصة من 4 أحرف على الأقل.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE username_norm = ?').get(norm);
+  if (existing) {
+    res.status(409).json({ error: 'اسم الحساب هذا مستخدم بالفعل. اختر اسماً آخر أو سجّل الدخول.' });
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const passwordHash = hashPassword(password);
+
+  db.prepare(
+    `INSERT INTO users (id, username, username_norm, role, password_hash, avatar_url, bio, created_at)
+     VALUES (?, ?, ?, 'user', ?, NULL, ?, ?)`
+  ).run(id, rawName, norm, passwordHash, bio, now);
+
+  const token = createSession(id, 'user');
+  res.status(201).json({
+    authenticated: true,
+    token,
+    user: {
+      id,
+      username: rawName,
+      role: 'user',
+      avatarUrl: null,
+      bio,
+      createdAt: now,
+    },
+  });
+});
+
 app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res: Response) => {
   if (req.authTokenHash) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(req.authTokenHash);
@@ -888,6 +993,122 @@ app.delete('/api/admin/users/:id', requireAuth, requireAdmin, (req: AuthedReques
   res.json({ ok: true });
 });
 
+// Sections (Custom Tabs/Spaces created and named by Admin)
+app.get('/api/sections', requireAuth, (_req: AuthedRequest, res: Response) => {
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.name, s.description, s.created_at,
+              (SELECT COUNT(*) FROM posts p WHERE p.section_id = s.id) AS post_count
+       FROM sections s
+       ORDER BY s.created_at ASC`
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    description: string;
+    created_at: number;
+    post_count: number;
+  }>;
+
+  res.json({
+    sections: rows.map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      createdAt: s.created_at,
+      postCount: s.post_count,
+    })),
+  });
+});
+
+app.post('/api/admin/sections', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+  const rawName =
+    typeof req.body?.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ') : '';
+  const description =
+    typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 160) : '';
+
+  if (rawName.length < 2 || rawName.length > 40) {
+    res.status(400).json({ error: 'يجب أن يكون اسم الخانة بين 2 و 40 حرفاً.' });
+    return;
+  }
+
+  const norm = normalizeUsername(rawName);
+  const existing = db.prepare('SELECT id FROM sections WHERE name_norm = ?').get(norm);
+  if (existing) {
+    res.status(409).json({ error: 'توجد خانة بهذا الاسم بالفعل.' });
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO sections (id, name, name_norm, description, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, rawName, norm, description, now);
+
+  broadcastAll({ type: 'sections:updated' });
+
+  res.status(201).json({
+    section: {
+      id,
+      name: rawName,
+      description,
+      createdAt: now,
+      postCount: 0,
+    },
+  });
+});
+
+app.patch('/api/admin/sections/:id', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+  const sectionId = String(req.params.id || '');
+  const rawName =
+    typeof req.body?.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ') : '';
+  const description =
+    typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 160) : '';
+
+  if (rawName.length < 2 || rawName.length > 40) {
+    res.status(400).json({ error: 'يجب أن يكون اسم الخانة بين 2 و 40 حرفاً.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM sections WHERE id = ?').get(sectionId);
+  if (!existing) {
+    res.status(404).json({ error: 'الخانة غير موجودة.' });
+    return;
+  }
+
+  const norm = normalizeUsername(rawName);
+  const duplicate = db
+    .prepare('SELECT id FROM sections WHERE name_norm = ? AND id != ?')
+    .get(norm, sectionId);
+  if (duplicate) {
+    res.status(409).json({ error: 'توجد خانة أخرى بهذا الاسم بالفعل.' });
+    return;
+  }
+
+  db.prepare('UPDATE sections SET name = ?, name_norm = ?, description = ? WHERE id = ?').run(
+    rawName,
+    norm,
+    description,
+    sectionId
+  );
+
+  broadcastAll({ type: 'sections:updated' });
+  res.json({ ok: true, name: rawName, description });
+});
+
+app.delete('/api/admin/sections/:id', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+  const sectionId = String(req.params.id || '');
+  const existing = db.prepare('SELECT id FROM sections WHERE id = ?').get(sectionId);
+  if (!existing) {
+    res.status(404).json({ error: 'الخانة غير موجودة.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM sections WHERE id = ?').run(sectionId);
+  broadcastAll({ type: 'sections:updated' });
+  res.json({ ok: true });
+});
+
 // Enrich post rows helper
 function enrichPosts(
   rows: Array<{
@@ -898,6 +1119,8 @@ function enrichPosts(
     media_url: string | null;
     text_theme: string | null;
     location: string | null;
+    section_id: string | null;
+    section_name: string | null;
     created_at: number;
     updated_at: number | null;
     author_name: string;
@@ -952,6 +1175,8 @@ function enrichPosts(
       mediaUrl: r.media_url,
       textTheme: r.text_theme,
       location: r.location,
+      sectionId: r.section_id,
+      sectionName: r.section_name,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       likesCount: r.likes_count,
@@ -969,6 +1194,7 @@ app.get('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
   const queryText = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const authorId = typeof req.query.authorId === 'string' ? req.query.authorId.trim() : '';
+  const sectionId = typeof req.query.sectionId === 'string' ? req.query.sectionId.trim() : '';
   const savedOnly = req.query.saved === '1';
 
   const whereParts: string[] = [];
@@ -981,6 +1207,10 @@ app.get('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   if (authorId) {
     whereParts.push('p.author_id = ?');
     params.push(authorId);
+  }
+  if (sectionId) {
+    whereParts.push('p.section_id = ?');
+    params.push(sectionId);
   }
   if (savedOnly) {
     whereParts.push('EXISTS (SELECT 1 FROM post_saves ps2 WHERE ps2.post_id = p.id AND ps2.user_id = ?)');
@@ -996,7 +1226,8 @@ app.get('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   const rows = db
     .prepare(
       `SELECT
-         p.id, p.author_id, p.kind, p.caption, p.media_url, p.text_theme, p.location, p.created_at, p.updated_at,
+         p.id, p.author_id, p.kind, p.caption, p.media_url, p.text_theme, p.location, p.section_id, p.created_at, p.updated_at,
+         s.name AS section_name,
          u.username AS author_name, u.avatar_url AS author_avatar, u.role AS author_role,
          (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count,
          (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
@@ -1004,6 +1235,7 @@ app.get('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
          EXISTS (SELECT 1 FROM post_saves ps WHERE ps.post_id = p.id AND ps.user_id = ?) AS is_saved
        FROM posts p
        JOIN users u ON u.id = p.author_id
+       LEFT JOIN sections s ON s.id = p.section_id
        ${whereClause}
        ORDER BY p.created_at DESC
        LIMIT 100`
@@ -1019,10 +1251,25 @@ app.post('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   const mediaDataUrl = typeof req.body?.mediaDataUrl === 'string' ? req.body.mediaDataUrl : '';
   const textTheme = typeof req.body?.textTheme === 'string' ? req.body.textTheme.slice(0, 32) : 'rose';
   const location = typeof req.body?.location === 'string' ? req.body.location.trim().slice(0, 80) : '';
+  const rawSectionId = typeof req.body?.sectionId === 'string' ? req.body.sectionId.trim() : '';
 
   if (!caption && !mediaDataUrl) {
     res.status(400).json({ error: 'يرجى إضافة صورة أو فيديو أو كتابة نص للنشر.' });
     return;
+  }
+
+  let sectionId: string | null = null;
+  let sectionName: string | null = null;
+  if (rawSectionId) {
+    const secRow = db
+      .prepare('SELECT id, name FROM sections WHERE id = ?')
+      .get(rawSectionId) as { id: string; name: string } | undefined;
+    if (!secRow) {
+      res.status(400).json({ error: 'الخانة المحددة غير موجودة.' });
+      return;
+    }
+    sectionId = secRow.id;
+    sectionName = secRow.name;
   }
 
   let kind: 'image' | 'video' | 'text' = 'text';
@@ -1042,9 +1289,9 @@ app.post('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
   const id = crypto.randomUUID();
   const now = Date.now();
   db.prepare(
-    `INSERT INTO posts (id, author_id, kind, caption, media_url, text_theme, location, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-  ).run(id, currentUser.id, kind, caption, mediaUrl, kind === 'text' ? textTheme : null, location || null, now);
+    `INSERT INTO posts (id, author_id, kind, caption, media_url, text_theme, location, section_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+  ).run(id, currentUser.id, kind, caption, mediaUrl, kind === 'text' ? textTheme : null, location || null, sectionId, now);
 
   res.status(201).json({
     post: {
@@ -1058,6 +1305,8 @@ app.post('/api/posts', requireAuth, (req: AuthedRequest, res: Response) => {
       mediaUrl,
       textTheme: kind === 'text' ? textTheme : null,
       location: location || null,
+      sectionId,
+      sectionName,
       createdAt: now,
       updatedAt: null,
       likesCount: 0,
@@ -1423,6 +1672,27 @@ function broadcastPresence(userId: string, online: boolean): void {
   }
 }
 
+function broadcastAll(event: unknown): void {
+  const payload = JSON.stringify(event);
+  for (const [, set] of onlineSockets) {
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(payload);
+      }
+    }
+  }
+}
+
+function sendToGroupMembers(groupId: string, event: unknown, excludeUserId?: string): void {
+  const members = db
+    .prepare('SELECT user_id FROM chat_group_members WHERE group_id = ?')
+    .all(groupId) as Array<{ user_id: string }>;
+  for (const m of members) {
+    if (excludeUserId && m.user_id === excludeUserId) continue;
+    sendToUser(m.user_id, event);
+  }
+}
+
 // Direct Chat Routes (Friends lookup by account name + messaging)
 app.get('/api/chats/lookup', requireAuth, (req: AuthedRequest, res: Response) => {
   const currentUser = req.authUser!;
@@ -1762,6 +2032,582 @@ app.delete('/api/chats/messages/:messageId', requireAuth, (req: AuthedRequest, r
   res.json({ ok: true });
 });
 
+// Group Chat Routes (سوالف جماعية)
+app.get('/api/chats/members', requireAuth, (req: AuthedRequest, res: Response) => {
+  const currentUser = req.authUser!;
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().replace(/\s+/g, ' ') : '';
+  const norm = normalizeUsername(q);
+
+  const rows = (
+    q
+      ? db
+          .prepare(
+            `SELECT id, username, role, avatar_url, bio
+             FROM users
+             WHERE id != ? AND (username_norm = ? OR username_norm LIKE ?)
+             ORDER BY CASE WHEN username_norm = ? THEN 0 ELSE 1 END, username ASC
+             LIMIT 30`
+          )
+          .all(currentUser.id, norm, `%${norm}%`, norm)
+      : db
+          .prepare(
+            `SELECT id, username, role, avatar_url, bio
+             FROM users
+             WHERE id != ?
+             ORDER BY username ASC
+             LIMIT 30`
+          )
+          .all(currentUser.id)
+  ) as Array<{
+    id: string;
+    username: string;
+    role: 'admin' | 'user';
+    avatar_url: string | null;
+    bio: string;
+  }>;
+
+  res.json({
+    accounts: rows.map((u) => ({
+      id: u.id,
+      username: u.username,
+      role: u.role,
+      avatarUrl: u.avatar_url,
+      bio: u.bio,
+      isOnline: isUserOnline(u.id),
+    })),
+  });
+});
+
+function buildGroupSummary(groupId: string, viewerId: string) {
+  const group = db
+    .prepare('SELECT id, name, description, creator_id, created_at FROM chat_groups WHERE id = ?')
+    .get(groupId) as
+    | {
+        id: string;
+        name: string;
+        description: string;
+        creator_id: string;
+        created_at: number;
+      }
+    | undefined;
+  if (!group) return null;
+
+  const membership = db
+    .prepare('SELECT role, last_read_at FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, viewerId) as { role: 'owner' | 'member'; last_read_at: number } | undefined;
+  if (!membership) return null;
+
+  const memberCountRow = db
+    .prepare('SELECT COUNT(*) AS count FROM chat_group_members WHERE group_id = ?')
+    .get(groupId) as { count: number };
+
+  const lastMsg = db
+    .prepare(
+      `SELECT m.id, m.group_id, m.sender_id, m.body, m.media_url, m.created_at,
+              u.username AS sender_name, u.avatar_url AS sender_avatar, u.role AS sender_role
+       FROM chat_group_messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.group_id = ?
+       ORDER BY m.created_at DESC
+       LIMIT 1`
+    )
+    .get(groupId) as
+    | {
+        id: string;
+        group_id: string;
+        sender_id: string;
+        body: string;
+        media_url: string | null;
+        created_at: number;
+        sender_name: string;
+        sender_avatar: string | null;
+        sender_role: 'admin' | 'user';
+      }
+    | undefined;
+
+  const unreadRow = db
+    .prepare(
+      `SELECT COUNT(*) AS count
+       FROM chat_group_messages
+       WHERE group_id = ? AND sender_id != ? AND created_at > ?`
+    )
+    .get(groupId, viewerId, membership.last_read_at) as { count: number };
+
+  return {
+    id: group.id,
+    name: group.name,
+    description: group.description,
+    creatorId: group.creator_id,
+    myRole: membership.role,
+    createdAt: group.created_at,
+    memberCount: memberCountRow.count,
+    unreadCount: unreadRow.count,
+    lastMessage: lastMsg
+      ? {
+          id: lastMsg.id,
+          groupId: lastMsg.group_id,
+          senderId: lastMsg.sender_id,
+          senderName: lastMsg.sender_name,
+          senderAvatar: lastMsg.sender_avatar,
+          senderRole: lastMsg.sender_role,
+          body: lastMsg.body,
+          mediaUrl: lastMsg.media_url,
+          createdAt: lastMsg.created_at,
+        }
+      : null,
+  };
+}
+
+app.get('/api/groups', requireAuth, (req: AuthedRequest, res: Response) => {
+  const currentUserId = req.authUser!.id;
+  const rows = db
+    .prepare('SELECT group_id FROM chat_group_members WHERE user_id = ?')
+    .all(currentUserId) as Array<{ group_id: string }>;
+
+  const groups = rows
+    .map((r) => buildGroupSummary(r.group_id, currentUserId))
+    .filter((g): g is NonNullable<ReturnType<typeof buildGroupSummary>> => g !== null);
+
+  groups.sort(
+    (a, b) =>
+      (b.lastMessage?.createdAt ?? b.createdAt) - (a.lastMessage?.createdAt ?? a.createdAt)
+  );
+
+  res.json({ groups });
+});
+
+app.post('/api/groups', requireAuth, (req: AuthedRequest, res: Response) => {
+  const creator = req.authUser!;
+  const name =
+    typeof req.body?.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ') : '';
+  const description =
+    typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 180) : '';
+  const rawMemberIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+
+  if (name.length < 2 || name.length > 50) {
+    res.status(400).json({ error: 'يجب أن يكون اسم القروب بين 2 و 50 حرفاً.' });
+    return;
+  }
+
+  const groupId = crypto.randomUUID();
+  const now = Date.now();
+
+  db.prepare(
+    'INSERT INTO chat_groups (id, name, description, creator_id, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(groupId, name, description, creator.id, now);
+
+  const insertMember = db.prepare(
+    'INSERT OR IGNORE INTO chat_group_members (group_id, user_id, role, joined_at, last_read_at) VALUES (?, ?, ?, ?, ?)'
+  );
+  insertMember.run(groupId, creator.id, 'owner', now, now);
+
+  const uniqueIds = Array.from(
+    new Set<string>(
+      (rawMemberIds as unknown[])
+        .filter(
+          (id: unknown): id is string =>
+            typeof id === 'string' && id.trim().length > 0 && id !== creator.id
+        )
+        .slice(0, 50)
+    )
+  );
+
+  const checkUser = db.prepare('SELECT id FROM users WHERE id = ?');
+  const addedMembers: string[] = [];
+  for (const memberId of uniqueIds) {
+    if (checkUser.get(memberId)) {
+      insertMember.run(groupId, memberId, 'member', now, 0);
+      addedMembers.push(memberId);
+    }
+  }
+
+  for (const memberId of addedMembers) {
+    sendToUser(memberId, { type: 'group:updated', groupId });
+  }
+
+  const summary = buildGroupSummary(groupId, creator.id);
+  res.status(201).json({ group: summary });
+});
+
+app.get('/api/groups/:groupId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+  const currentUserId = req.authUser!.id;
+  const groupId = String(req.params.groupId || '');
+
+  const membership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, currentUserId) as { role: 'owner' | 'member' } | undefined;
+
+  if (!membership) {
+    res.status(403).json({ error: 'لست عضواً في هذا القروب أو القروب غير موجود.' });
+    return;
+  }
+
+  const now = Date.now();
+  db.prepare('UPDATE chat_group_members SET last_read_at = ? WHERE group_id = ? AND user_id = ?').run(
+    now,
+    groupId,
+    currentUserId
+  );
+
+  const group = buildGroupSummary(groupId, currentUserId);
+  if (!group) {
+    res.status(404).json({ error: 'القروب غير موجود.' });
+    return;
+  }
+
+  const memberRows = db
+    .prepare(
+      `SELECT u.id, u.username, u.role AS user_role, u.avatar_url, u.bio, gm.role AS group_role, gm.joined_at
+       FROM chat_group_members gm
+       JOIN users u ON u.id = gm.user_id
+       WHERE gm.group_id = ?
+       ORDER BY CASE WHEN gm.role = 'owner' THEN 0 ELSE 1 END, gm.joined_at ASC`
+    )
+    .all(groupId) as Array<{
+    id: string;
+    username: string;
+    user_role: 'admin' | 'user';
+    avatar_url: string | null;
+    bio: string;
+    group_role: 'owner' | 'member';
+    joined_at: number;
+  }>;
+
+  const messageRows = db
+    .prepare(
+      `SELECT m.id, m.group_id, m.sender_id, m.body, m.media_url, m.created_at,
+              u.username AS sender_name, u.avatar_url AS sender_avatar, u.role AS sender_role
+       FROM chat_group_messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.group_id = ?
+       ORDER BY m.created_at ASC
+       LIMIT 250`
+    )
+    .all(groupId) as Array<{
+    id: string;
+    group_id: string;
+    sender_id: string;
+    body: string;
+    media_url: string | null;
+    created_at: number;
+    sender_name: string;
+    sender_avatar: string | null;
+    sender_role: 'admin' | 'user';
+  }>;
+
+  res.json({
+    group,
+    members: memberRows.map((m) => ({
+      id: m.id,
+      username: m.username,
+      userRole: m.user_role,
+      groupRole: m.group_role,
+      avatarUrl: m.avatar_url,
+      bio: m.bio,
+      joinedAt: m.joined_at,
+      isOnline: isUserOnline(m.id),
+    })),
+    messages: messageRows.map((m) => ({
+      id: m.id,
+      groupId: m.group_id,
+      senderId: m.sender_id,
+      senderName: m.sender_name,
+      senderAvatar: m.sender_avatar,
+      senderRole: m.sender_role,
+      body: m.body,
+      mediaUrl: m.media_url,
+      createdAt: m.created_at,
+    })),
+  });
+});
+
+app.post('/api/groups/:groupId/read', requireAuth, (req: AuthedRequest, res: Response) => {
+  const currentUserId = req.authUser!.id;
+  const groupId = String(req.params.groupId || '');
+  const now = Date.now();
+  const result = db
+    .prepare('UPDATE chat_group_members SET last_read_at = ? WHERE group_id = ? AND user_id = ?')
+    .run(now, groupId, currentUserId);
+  if (result.changes === 0) {
+    res.status(403).json({ error: 'لست عضواً في هذا القروب.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/groups/:groupId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+  const sender = req.authUser!;
+  const groupId = String(req.params.groupId || '');
+
+  const membership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, sender.id);
+  if (!membership) {
+    res.status(403).json({ error: 'لست عضواً في هذا القروب.' });
+    return;
+  }
+
+  const body = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 2000) : '';
+  const mediaDataUrl = typeof req.body?.mediaDataUrl === 'string' ? req.body.mediaDataUrl : '';
+
+  if (!body && !mediaDataUrl) {
+    res.status(400).json({ error: 'اكتب رسالة أو أرفق صورة للإرسال.' });
+    return;
+  }
+
+  let mediaUrl: string | null = null;
+  if (mediaDataUrl) {
+    try {
+      const saved = saveUploadedDataUrl(mediaDataUrl, 'image');
+      mediaUrl = saved.url;
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر إرفاق الصورة.' });
+      return;
+    }
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO chat_group_messages (id, group_id, sender_id, body, media_url, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, groupId, sender.id, body, mediaUrl, now);
+
+  db.prepare('UPDATE chat_group_members SET last_read_at = ? WHERE group_id = ? AND user_id = ?').run(
+    now,
+    groupId,
+    sender.id
+  );
+
+  const message = {
+    id,
+    groupId,
+    senderId: sender.id,
+    senderName: sender.username,
+    senderAvatar: sender.avatarUrl,
+    senderRole: sender.role,
+    body,
+    mediaUrl,
+    createdAt: now,
+  };
+
+  sendToGroupMembers(groupId, {
+    type: 'group:message',
+    groupId,
+    message,
+  });
+
+  res.status(201).json({ message });
+});
+
+app.post('/api/groups/:groupId/members', requireAuth, (req: AuthedRequest, res: Response) => {
+  const actor = req.authUser!;
+  const groupId = String(req.params.groupId || '');
+  const targetUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+
+  const actorMembership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, actor.id) as { role: 'owner' | 'member' } | undefined;
+
+  if (!actorMembership) {
+    res.status(403).json({ error: 'لست عضواً في هذا القروب.' });
+    return;
+  }
+
+  if (actorMembership.role !== 'owner' && actor.role !== 'admin') {
+    res.status(403).json({ error: 'إضافة الأعضاء متاحة لمنشئ القروب أو المدير.' });
+    return;
+  }
+
+  const targetUser = db
+    .prepare('SELECT id, username, role, avatar_url, bio FROM users WHERE id = ?')
+    .get(targetUserId) as
+    | {
+        id: string;
+        username: string;
+        role: 'admin' | 'user';
+        avatar_url: string | null;
+        bio: string;
+      }
+    | undefined;
+
+  if (!targetUser) {
+    res.status(404).json({ error: 'الحساب غير موجود.' });
+    return;
+  }
+
+  const existingMember = db
+    .prepare('SELECT user_id FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, targetUserId);
+  if (existingMember) {
+    res.status(409).json({ error: 'هذا العضو موجود بالفعل في القروب.' });
+    return;
+  }
+
+  const now = Date.now();
+  db.prepare(
+    'INSERT INTO chat_group_members (group_id, user_id, role, joined_at, last_read_at) VALUES (?, ?, ?, ?, 0)'
+  ).run(groupId, targetUserId, 'member', now);
+
+  sendToGroupMembers(groupId, { type: 'group:updated', groupId });
+
+  res.status(201).json({
+    member: {
+      id: targetUser.id,
+      username: targetUser.username,
+      userRole: targetUser.role,
+      groupRole: 'member' as const,
+      avatarUrl: targetUser.avatar_url,
+      bio: targetUser.bio,
+      joinedAt: now,
+      isOnline: isUserOnline(targetUser.id),
+    },
+  });
+});
+
+app.delete('/api/groups/:groupId/members/:userId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const actor = req.authUser!;
+  const groupId = String(req.params.groupId || '');
+  const targetUserId = String(req.params.userId || '');
+
+  const actorMembership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, actor.id) as { role: 'owner' | 'member' } | undefined;
+
+  const isSelfLeave = targetUserId === actor.id;
+  if (!actorMembership && actor.role !== 'admin') {
+    res.status(403).json({ error: 'لا تملك صلاحية تنفيذ هذا الإجراء.' });
+    return;
+  }
+  if (!isSelfLeave && actorMembership?.role !== 'owner' && actor.role !== 'admin') {
+    res.status(403).json({ error: 'إزالة الأعضاء متاحة لمنشئ القروب أو المدير.' });
+    return;
+  }
+
+  const targetMembership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, targetUserId) as { role: 'owner' | 'member' } | undefined;
+
+  if (!targetMembership) {
+    res.status(404).json({ error: 'العضو غير موجود في القروب.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM chat_group_members WHERE group_id = ? AND user_id = ?').run(
+    groupId,
+    targetUserId
+  );
+
+  const remaining = db
+    .prepare(
+      'SELECT user_id, role FROM chat_group_members WHERE group_id = ? ORDER BY joined_at ASC'
+    )
+    .all(groupId) as Array<{ user_id: string; role: 'owner' | 'member' }>;
+
+  if (remaining.length === 0) {
+    const msgs = db
+      .prepare('SELECT media_url FROM chat_group_messages WHERE group_id = ?')
+      .all(groupId) as Array<{ media_url: string | null }>;
+    db.prepare('DELETE FROM chat_groups WHERE id = ?').run(groupId);
+    for (const m of msgs) deleteLocalUploadIfUnused(m.media_url);
+    sendToUser(targetUserId, { type: 'group:removed', groupId });
+    res.json({ ok: true, groupDeleted: true });
+    return;
+  }
+
+  if (targetMembership.role === 'owner' && !remaining.some((m) => m.role === 'owner')) {
+    db.prepare("UPDATE chat_group_members SET role = 'owner' WHERE group_id = ? AND user_id = ?").run(
+      groupId,
+      remaining[0].user_id
+    );
+  }
+
+  sendToUser(targetUserId, { type: 'group:removed', groupId });
+  sendToGroupMembers(groupId, { type: 'group:updated', groupId });
+  res.json({ ok: true, groupDeleted: false });
+});
+
+app.delete('/api/groups/:groupId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const actor = req.authUser!;
+  const groupId = String(req.params.groupId || '');
+
+  const group = db
+    .prepare('SELECT id, creator_id FROM chat_groups WHERE id = ?')
+    .get(groupId) as { id: string; creator_id: string } | undefined;
+  if (!group) {
+    res.status(404).json({ error: 'القروب غير موجود.' });
+    return;
+  }
+
+  const membership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, actor.id) as { role: 'owner' | 'member' } | undefined;
+
+  if (membership?.role !== 'owner' && group.creator_id !== actor.id && actor.role !== 'admin') {
+    res.status(403).json({ error: 'حذف القروب متاح لمنشئ القروب أو المدير فقط.' });
+    return;
+  }
+
+  const memberIds = (
+    db
+      .prepare('SELECT user_id FROM chat_group_members WHERE group_id = ?')
+      .all(groupId) as Array<{ user_id: string }>
+  ).map((m) => m.user_id);
+
+  const msgs = db
+    .prepare('SELECT media_url FROM chat_group_messages WHERE group_id = ?')
+    .all(groupId) as Array<{ media_url: string | null }>;
+
+  db.prepare('DELETE FROM chat_groups WHERE id = ?').run(groupId);
+  for (const m of msgs) deleteLocalUploadIfUnused(m.media_url);
+
+  for (const uid of memberIds) {
+    sendToUser(uid, { type: 'group:removed', groupId });
+  }
+
+  res.json({ ok: true });
+});
+
+app.delete('/api/groups/messages/:messageId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const actor = req.authUser!;
+  const messageId = String(req.params.messageId || '');
+
+  const existing = db
+    .prepare('SELECT id, group_id, sender_id, media_url FROM chat_group_messages WHERE id = ?')
+    .get(messageId) as
+    | { id: string; group_id: string; sender_id: string; media_url: string | null }
+    | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'الرسالة غير موجودة.' });
+    return;
+  }
+
+  const membership = db
+    .prepare('SELECT role FROM chat_group_members WHERE group_id = ? AND user_id = ?')
+    .get(existing.group_id, actor.id) as { role: 'owner' | 'member' } | undefined;
+
+  if (
+    existing.sender_id !== actor.id &&
+    membership?.role !== 'owner' &&
+    actor.role !== 'admin'
+  ) {
+    res.status(403).json({ error: 'لا تملك صلاحية حذف هذه الرسالة.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM chat_group_messages WHERE id = ?').run(messageId);
+  deleteLocalUploadIfUnused(existing.media_url);
+
+  sendToGroupMembers(existing.group_id, {
+    type: 'group:msg_deleted',
+    groupId: existing.group_id,
+    messageId,
+  });
+
+  res.json({ ok: true });
+});
+
 async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
@@ -1800,6 +2646,7 @@ async function startServer() {
           type?: string;
           token?: string;
           peerId?: string;
+          groupId?: string;
           isTyping?: boolean;
         };
 
@@ -1840,6 +2687,28 @@ async function startServer() {
             fromUserId: authedUserId,
             isTyping: Boolean(data.isTyping),
           });
+        } else if (data.type === 'group:typing' && typeof data.groupId === 'string') {
+          const member = db
+            .prepare(
+              `SELECT u.username
+               FROM chat_group_members gm
+               JOIN users u ON u.id = gm.user_id
+               WHERE gm.group_id = ? AND gm.user_id = ?`
+            )
+            .get(data.groupId, authedUserId) as { username: string } | undefined;
+          if (member) {
+            sendToGroupMembers(
+              data.groupId,
+              {
+                type: 'group:typing',
+                groupId: data.groupId,
+                fromUserId: authedUserId,
+                fromUsername: member.username,
+                isTyping: Boolean(data.isTyping),
+              },
+              authedUserId
+            );
+          }
         }
       } catch {
         // Ignore malformed socket payloads
