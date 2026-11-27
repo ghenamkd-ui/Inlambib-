@@ -1,0 +1,6 @@
+{
+  "name": "لمّة — منصة التواصل الاجتماعي",
+  "description": "منصة تواصل اجتماعي عربية على طراز إنستغرام مع دخول للمستخدمين بكلمة مرور خاصة ولوحة مدير لإدارة الأعضاء ونشر الصور والفيديوهات والمنشورات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
