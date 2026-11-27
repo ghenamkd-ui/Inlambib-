@@ -69,6 +69,11 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     if (typeof data?.error === 'string' && data.error) {
       throw new Error(data.error);
     }
+    if (res.status === 404) {
+      throw new Error(
+        'خادم التطبيق غير متصل على هذا الرابط (404). افتح التطبيق من المعاينة المباشرة أو انشره عبر Cloud Run لتشغيل الخادم وقاعدة البيانات.'
+      );
+    }
     if (res.status === 413) {
       throw new Error('حجم الملف المرفق كبير جداً. يرجى اختيار ملف أصغر.');
     }
