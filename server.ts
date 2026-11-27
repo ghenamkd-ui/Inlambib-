@@ -394,7 +394,7 @@ function checkAuthRateLimit(req: Request, res: Response): boolean {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '35mb' }));
 
 // Serve uploaded media safely
 app.get('/api/uploads/:filename', (req: Request, res: Response) => {
@@ -2606,6 +2606,24 @@ app.delete('/api/groups/messages/:messageId', requireAuth, (req: AuthedRequest, 
   });
 
   res.json({ ok: true });
+});
+
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'المسار غير موجود.' });
+});
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const e = err as { type?: string; status?: number; statusCode?: number };
+  if (e?.type === 'entity.too.large' || e?.status === 413 || e?.statusCode === 413) {
+    res.status(413).json({ error: 'حجم الملف المرفق كبير جداً. يرجى اختيار ملف أصغر.' });
+    return;
+  }
+  if (e?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'صيغة البيانات المرسلة غير صالحة.' });
+    return;
+  }
+  console.error('Unhandled server error:', err);
+  res.status(500).json({ error: 'حدث خطأ داخلي في الخادم. يرجى المحاولة مرة أخرى.' });
 });
 
 async function startServer() {

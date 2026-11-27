@@ -36,10 +36,46 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers.set('Authorization', `Bearer ${authToken}`);
   }
 
-  const res = await fetch(path, { ...options, headers });
-  const data = await res.json().catch(() => ({}));
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(path, { ...options, headers });
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      throw new Error('تعذر الوصول إلى الخادم. تأكد من اتصالك ثم أعد المحاولة.');
+    }
+
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 600));
+      continue;
+    }
+    break;
+  }
+
+  const rawText = await res.text();
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+  }
+
   if (!res.ok) {
-    throw new Error(typeof data?.error === 'string' ? data.error : 'حدث خطأ غير متوقع في الاتصال بالخادم.');
+    if (typeof data?.error === 'string' && data.error) {
+      throw new Error(data.error);
+    }
+    if (res.status === 413) {
+      throw new Error('حجم الملف المرفق كبير جداً. يرجى اختيار ملف أصغر.');
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error('الخادم يعيد التشغيل حالياً، يرجى المحاولة مرة أخرى بعد ثوانٍ.');
+    }
+    throw new Error(`حدث خطأ أثناء الاتصال بالخادم (رمز ${res.status}).`);
   }
   return data as T;
 }

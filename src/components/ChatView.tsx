@@ -162,6 +162,7 @@ export function ChatView({
       .then((list) => {
         if (active) setConversations(list);
       })
+      .catch(() => {})
       .finally(() => {
         if (active) setLoadingConvs(false);
       });
@@ -171,6 +172,7 @@ export function ChatView({
       .then((list) => {
         if (active) setGroups(list);
       })
+      .catch(() => {})
       .finally(() => {
         if (active) setLoadingGroups(false);
       });
