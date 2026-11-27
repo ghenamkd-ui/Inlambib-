@@ -69,12 +69,8 @@ export function formatRelativeArabicTime(timestamp: number): string {
   }).format(new Date(timestamp));
 }
 
-export function fileToDataUrl(file: File, maxBytes = 14 * 1024 * 1024): Promise<string> {
+function readRawDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (file.size > maxBytes) {
-      reject(new Error('حجم الملف كبير جداً (الحد الأقصى 14 ميجابايت).'));
-      return;
-    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -86,4 +82,65 @@ export function fileToDataUrl(file: File, maxBytes = 14 * 1024 * 1024): Promise<
     reader.onerror = () => reject(new Error('حدث خطأ أثناء قراءة الملف.'));
     reader.readAsDataURL(file);
   });
+}
+
+function compressRasterImage(file: File, maxDimension = 1600): Promise<string | null> {
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          const scale = maxDimension / Math.max(width, height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outMime = file.type === 'image/png' ? 'image/webp' : 'image/jpeg';
+        const dataUrl = canvas.toDataURL(outMime, 0.84);
+        URL.revokeObjectURL(objectUrl);
+        resolve(dataUrl);
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(null);
+    };
+    img.src = objectUrl;
+  });
+}
+
+export async function fileToDataUrl(file: File, maxBytes = 14 * 1024 * 1024): Promise<string> {
+  if (file.size > maxBytes) {
+    throw new Error('حجم الملف كبير جداً (الحد الأقصى 14 ميجابايت).');
+  }
+
+  const isCompressibleImage =
+    file.type === 'image/jpeg' ||
+    file.type === 'image/jpg' ||
+    file.type === 'image/png' ||
+    file.type === 'image/webp';
+
+  // Compress images larger than 1.2 MB so base64 payloads stay well below Vercel's 4.5 MB body limit
+  if (isCompressibleImage && file.size > 1.2 * 1024 * 1024) {
+    const compressed = await compressRasterImage(file);
+    if (compressed && compressed.length < 3.5 * 1024 * 1024) {
+      return compressed;
+    }
+  }
+
+  return readRawDataUrl(file);
 }

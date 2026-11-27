@@ -54,6 +54,7 @@ interface ChatViewProps {
   onSendTyping: (peerId: string, isTyping: boolean) => void;
   onSendGroupTyping: (groupId: string, isTyping: boolean) => void;
   subscribeWs: (handler: (event: ChatWsEvent) => void) => () => void;
+  wsConnected: boolean;
 }
 
 type SidebarMode = 'direct' | 'groups';
@@ -67,6 +68,7 @@ export function ChatView({
   onSendTyping,
   onSendGroupTyping,
   subscribeWs,
+  wsConnected,
 }: ChatViewProps) {
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('direct');
 
@@ -181,6 +183,72 @@ export function ChatView({
       active = false;
     };
   }, []);
+
+  // Polling fallback when WebSocket is not connected (e.g. Vercel serverless)
+  useEffect(() => {
+    if (wsConnected) return;
+    let cancelled = false;
+
+    const sync = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const [convs, grps] = await Promise.all([api.getConversations(), api.getGroups()]);
+        if (cancelled) return;
+        const peerId = activePeerIdRef.current;
+        const groupId = activeGroupIdRef.current;
+
+        setConversations(
+          convs.map((c) => (peerId && c.peer.id === peerId ? { ...c, unreadCount: 0 } : c))
+        );
+        setGroups(grps.map((g) => (groupId && g.id === groupId ? { ...g, unreadCount: 0 } : g)));
+
+        if (peerId) {
+          const res = await api.getMessages(peerId);
+          if (!cancelled && activePeerIdRef.current === peerId) {
+            setActivePeer(res.peer);
+            setMessages((prev) => {
+              if (
+                prev.length === res.messages.length &&
+                prev.every(
+                  (m, idx) =>
+                    m.id === res.messages[idx].id && m.readAt === res.messages[idx].readAt
+                )
+              ) {
+                return prev;
+              }
+              return res.messages;
+            });
+          }
+        } else if (groupId) {
+          const res = await api.getGroupMessages(groupId);
+          if (!cancelled && activeGroupIdRef.current === groupId) {
+            setActiveGroup(res.group);
+            setGroupMembers(res.members);
+            setGroupMessages((prev) => {
+              if (
+                prev.length === res.messages.length &&
+                prev.every((m, idx) => m.id === res.messages[idx].id)
+              ) {
+                return prev;
+              }
+              return res.messages;
+            });
+          }
+        }
+      } catch {
+        // Ignore transient polling failure
+      }
+    };
+
+    const timer = setInterval(() => {
+      void sync();
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [wsConnected]);
 
   const openChatWithPeer = async (peerId: string) => {
     setActiveGroup(null);

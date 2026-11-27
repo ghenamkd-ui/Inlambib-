@@ -46,6 +46,7 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
 
   // Admin states
   const [adminNeedsSetup, setAdminNeedsSetup] = useState<boolean | null>(null);
+  const [ephemeralDbWarning, setEphemeralDbWarning] = useState(false);
   const [adminPasscode, setAdminPasscode] = useState('');
   const [adminConfirmPasscode, setAdminConfirmPasscode] = useState('');
   const [showAdminPass, setShowAdminPass] = useState(false);
@@ -58,7 +59,10 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
     api
       .getAdminStatus()
       .then((res) => {
-        if (active) setAdminNeedsSetup(res.needsSetup);
+        if (active) {
+          setAdminNeedsSetup(res.needsSetup);
+          setEphemeralDbWarning(Boolean(res.ephemeralDbWarning));
+        }
       })
       .catch(() => {
         if (active) setAdminNeedsSetup(false);
@@ -559,6 +563,17 @@ export function AuthGate({ onAuthenticated, isDark, onToggleTheme }: AuthGatePro
             {/* ADMIN ROLE FLOW */}
             {role === 'admin' && (
               <form onSubmit={handleAdminSubmit} className="space-y-4">
+                {ephemeralDbWarning && (
+                  <div className="p-4 rounded-2xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900/60">
+                    <p className="text-xs font-semibold text-sky-900 dark:text-sky-200">
+                      ملاحظة النشر على Vercel
+                    </p>
+                    <p className="mt-1 text-xs text-sky-800 dark:text-sky-300 leading-relaxed">
+                      لتخزين الحسابات والمنشورات بشكل دائم على Vercel، أضف قاعدة بيانات Postgres من لوحة Vercel (Storage ← Neon Postgres) لربط DATABASE_URL ثم أعد النشر.
+                    </p>
+                  </div>
+                )}
+
                 {adminNeedsSetup && (
                   <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
                     <p className="text-sm font-semibold text-zinc-900 dark:text-white">

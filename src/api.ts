@@ -70,12 +70,10 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
       throw new Error(data.error);
     }
     if (res.status === 404) {
-      throw new Error(
-        'خادم التطبيق غير متصل على هذا الرابط (404). افتح التطبيق من المعاينة المباشرة أو انشره عبر Cloud Run لتشغيل الخادم وقاعدة البيانات.'
-      );
+      throw new Error('المسار المطلوب غير متاح على الخادم (404). يرجى التحقق من اتصال الواجهة بالخادم.');
     }
     if (res.status === 413) {
-      throw new Error('حجم الملف المرفق كبير جداً. يرجى اختيار ملف أصغر.');
+      throw new Error('حجم الملف المرفق كبير جداً على الخادم. يرجى اختيار ملف أصغر (أقل من 3 ميجابايت).');
     }
     if (res.status === 502 || res.status === 503 || res.status === 504) {
       throw new Error('الخادم يعيد التشغيل حالياً، يرجى المحاولة مرة أخرى بعد ثوانٍ.');
@@ -87,7 +85,9 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
 
 export const api = {
   getAdminStatus: () =>
-    apiRequest<{ needsSetup: boolean; envConfigured: boolean }>('/api/auth/admin-status'),
+    apiRequest<{ needsSetup: boolean; envConfigured: boolean; ephemeralDbWarning?: boolean }>(
+      '/api/auth/admin-status'
+    ),
 
   setupAdmin: async (passcode: string) => {
     const data = await apiRequest<{ token: string; user: User }>('/api/auth/admin-setup', {

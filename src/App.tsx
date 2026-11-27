@@ -48,6 +48,7 @@ export default function App() {
   // Chat & Real-time WebSocket states
   const [chatInitialPeerId, setChatInitialPeerId] = useState<string | null>(null);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const [wsConnected, setWsConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const wsListenersRef = useRef<Set<(event: ChatWsEvent) => void>>(new Set());
   const activeTabRef = useRef<ActiveTab>(activeTab);
@@ -71,17 +72,20 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Persistent authenticated WebSocket with exponential-backoff reconnection
+  // Persistent authenticated WebSocket with graceful fallback to HTTP polling on serverless hosts
   useEffect(() => {
     if (!currentUser) {
       wsRef.current?.close();
       wsRef.current = null;
+      setWsConnected(false);
       return;
     }
 
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    let hadConnected = false;
+    let failCount = 0;
 
     // Fetch initial unread total (direct + groups)
     Promise.all([api.getConversations(), api.getGroups()])
@@ -110,7 +114,16 @@ export default function App() {
 
       socket.onmessage = (e) => {
         try {
-          const raw = JSON.parse(e.data) as ChatWsEvent | { type: 'sections:updated' };
+          const raw = JSON.parse(e.data) as
+            | ChatWsEvent
+            | { type: 'auth:ok' }
+            | { type: 'sections:updated' };
+          if (raw.type === 'auth:ok') {
+            hadConnected = true;
+            failCount = 0;
+            setWsConnected(true);
+            return;
+          }
           if (raw.type === 'sections:updated') {
             void loadSections();
             setRefreshSignal((s) => s + 1);
@@ -134,7 +147,13 @@ export default function App() {
 
       socket.onclose = () => {
         if (wsRef.current === socket) wsRef.current = null;
+        setWsConnected(false);
         if (!cancelled) {
+          if (!hadConnected) {
+            failCount += 1;
+            // On serverless platforms (e.g. Vercel) /ws is unavailable; stop WS retries and rely on polling
+            if (failCount >= 2) return;
+          }
           const delay = Math.min(15000, 1000 * Math.pow(2, attempt));
           attempt += 1;
           reconnectTimer = setTimeout(connect, delay);
@@ -149,6 +168,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
       wsRef.current = null;
+      setWsConnected(false);
     };
   }, [currentUser]);
 
@@ -206,6 +226,29 @@ export default function App() {
   useEffect(() => {
     void loadFeedData();
   }, [loadFeedData, refreshSignal]);
+
+  // Lightweight polling fallback when WebSocket is unavailable (e.g. Vercel serverless)
+  useEffect(() => {
+    if (!currentUser || wsConnected) return;
+    let tick = 0;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      tick += 1;
+      if (activeTabRef.current !== 'chat') {
+        Promise.all([api.getConversations(), api.getGroups()])
+          .then(([convs, grps]) => {
+            const directUnread = convs.reduce((sum, c) => sum + c.unreadCount, 0);
+            const groupUnread = grps.reduce((sum, g) => sum + g.unreadCount, 0);
+            setUnreadMessagesCount(directUnread + groupUnread);
+          })
+          .catch(() => {});
+      }
+      if (tick % 3 === 0) {
+        void loadSections();
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [currentUser, wsConnected, loadSections]);
 
   const handleAuthenticated = (user: User) => {
     setCurrentUser(user);
@@ -674,6 +717,7 @@ export default function App() {
             onSendTyping={sendTypingEvent}
             onSendGroupTyping={sendGroupTypingEvent}
             subscribeWs={subscribeWs}
+            wsConnected={wsConnected}
           />
         )}
 
